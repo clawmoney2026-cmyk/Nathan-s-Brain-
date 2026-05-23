@@ -24,6 +24,9 @@ construction document).
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
+
+from nathan.config import DATA_DIR
 
 
 # ── Palette ─────────────────────────────────────────────────────────────────
@@ -140,6 +143,25 @@ PRE_DELIVERY_CHECKLIST: tuple[str, ...] = (
     "Email subject: 'Proposal — <one-line job> — <Nathan's company>'",
     "Email body ≤ 4 sentences; PDF attached, not pasted inline",
 )
+
+
+# ── Logo ────────────────────────────────────────────────────────────────────
+# Drop a PNG or JPG at ``data/brand/logo.png`` and it will appear at the top
+# of every customer-facing PDF and as a header-bar accent in the cover email.
+# No file → renders cleanly without one. Aspect ratio is preserved; the long
+# dimension is capped at ~1.5in for PDFs (see ``pdf_gen.py``).
+
+BRAND_DIR = DATA_DIR / "brand"
+LOGO_CANDIDATES: tuple[str, ...] = ("logo.png", "logo.jpg", "logo.jpeg")
+
+
+def logo_path() -> Path | None:
+    """Return the first existing logo file under data/brand/, or None."""
+    for name in LOGO_CANDIDATES:
+        p = BRAND_DIR / name
+        if p.exists():
+            return p
+    return None
 
 
 # ── Reportlab integration helpers ───────────────────────────────────────────

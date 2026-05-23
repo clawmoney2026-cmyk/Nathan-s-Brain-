@@ -36,6 +36,7 @@ def generate_pdf_document(
     from reportlab.lib.pagesizes import LETTER
     from reportlab.lib.units import inch
     from reportlab.platypus import (
+        Image,
         ListFlowable,
         ListItem,
         Paragraph,
@@ -43,6 +44,7 @@ def generate_pdf_document(
         Spacer,
         Table,
     )
+    from reportlab.lib.utils import ImageReader
 
     ensure_dirs()
     safe_title = "".join(c if c.isalnum() or c in " -_" else "_" for c in title).strip()
@@ -54,7 +56,20 @@ def generate_pdf_document(
     styles = brand.reportlab_styles()
     table_style = brand.reportlab_table_style()
 
-    story: list = [Paragraph(title, styles["title"])]
+    story: list = []
+
+    # Optional logo: data/brand/logo.png|jpg. Long edge capped at 1.5in so the
+    # logo never dominates the page. Aspect ratio preserved.
+    logo = brand.logo_path()
+    if logo is not None:
+        reader = ImageReader(str(logo))
+        src_w, src_h = reader.getSize()
+        max_long_edge = 1.5 * inch
+        scale = min(max_long_edge / src_w, max_long_edge / src_h, 1.0)
+        story.append(Image(str(logo), width=src_w * scale, height=src_h * scale))
+        story.append(Spacer(1, brand.SPACE_MD))
+
+    story.append(Paragraph(title, styles["title"]))
     if subtitle:
         story.append(Paragraph(subtitle, styles["subtitle"]))
     else:
