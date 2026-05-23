@@ -1,19 +1,24 @@
 """Per-agent configuration: model, effort, max_tokens.
 
-Reading the values from env vars where present lets Nathan tweak the model
-mix without touching code. Defaults reflect the tiering decisions in
+Auth is handled by ``claude-agent-sdk`` via the locally-installed Claude
+Code binary — there is no API key in this codebase. If you're logged into
+Claude Code with a Max account (``claude login``), Max quota is used.
+
+Reading model/effort values from env vars where present lets Nathan tweak
+the mix without touching code. Defaults reflect the tiering decisions in
 ARCHITECTURE.md (Opus 4.7 where intelligence matters, Sonnet 4.6 elsewhere).
 """
 
 from __future__ import annotations
 
 import os
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
 from dotenv import load_dotenv
 
-# Load .env early so every import below sees the values.
+# Load .env early so env-var overrides apply.
 load_dotenv()
 
 
@@ -27,13 +32,16 @@ HAIKU = "claude-haiku-4-5"
 
 @dataclass(frozen=True, slots=True)
 class AgentConfig:
-    """Per-agent runtime config: model + effort + token budget."""
+    """Per-agent runtime config: model + effort + thinking toggle.
+
+    `max_tokens` was meaningful when we drove the API directly. The Agent SDK
+    manages output length itself, so we just keep the field for future use
+    (e.g. as a hint to the model in the system prompt).
+    """
 
     model: str
     effort: str  # "low" | "medium" | "high" | "xhigh" | "max"
     max_tokens: int
-    # Whether to enable adaptive thinking. Off by default on Opus 4.7;
-    # turn on for agents whose work benefits from reasoning.
     thinking: bool = True
 
 
@@ -115,15 +123,17 @@ def ensure_dirs() -> None:
         d.mkdir(parents=True, exist_ok=True)
 
 
-# ── API key sanity check ────────────────────────────────────────────────────
+# ── Claude Code availability ────────────────────────────────────────────────
 
 
-def require_api_key() -> str:
-    """Return the API key or raise with an actionable message."""
-    key = os.environ.get("ANTHROPIC_API_KEY")
-    if not key or key.endswith("REPLACE_ME"):
-        raise RuntimeError(
-            "ANTHROPIC_API_KEY is not set. Copy .env.example to .env and paste "
-            "your key from https://console.anthropic.com/, then re-run."
-        )
-    return key
+def require_claude_code() -> str:
+    """Return the path to the `claude` binary or raise with a helpful message."""
+    path = shutil.which("claude")
+    if path:
+        return path
+    raise RuntimeError(
+        "Claude Code is not installed or not on PATH.\n\n"
+        "Nathan's Brain authenticates via Claude Code (Max plan) — no API key.\n"
+        "Install: npm install -g @anthropic-ai/claude-code\n"
+        "Then: claude login  (log in with your Max-plan Anthropic account)"
+    )

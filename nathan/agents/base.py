@@ -1,138 +1,91 @@
-"""Base agent — handles the tool-use loop so each specialist stays small.
+"""Base agent class.
 
-A specialist agent is just:
+Specialists subclass `Agent`, contribute a system prompt + a list of `Tool`s,
+and the base class delegates the actual run to `nathan.llm.run_one_shot`,
+which uses the Claude Agent SDK (running off your Max plan, not the API).
+
+A specialist looks like:
 
     class Estimator(Agent):
         name = "estimator"
         cfg = config.ESTIMATOR
         system = SYSTEM_PROMPT
         tools = [calc_cut_fill_volume, apply_soil_swell, ...]
-
-The tool-use loop, history accumulation, and result formatting are all in
-the base class. Specialists only contribute *knowledge* (system prompt) and
-*capabilities* (tool functions).
 """
 
 from __future__ import annotations
 
-import json
+import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
-from anthropic.types import MessageParam
-
-from nathan import llm
 from nathan.config import AgentConfig
+
+
+# ── Tool definition ────────────────────────────────────────────────────────
 
 
 @dataclass(slots=True)
 class Tool:
     """A Python function exposed to an agent.
 
-    `func` does the work; `schema` is the JSON-schema Claude sees when
-    deciding whether and how to call it.
+    `func` does the work; `input_schema` is the JSON-schema Claude sees when
+    deciding whether and how to call it. `func` may be sync or async — the
+    SDK adapter (`nathan.llm.to_sdk_tool`) handles both.
     """
 
     name: str
     description: str
-    input_schema: dict
+    input_schema: dict[str, Any]
     func: Callable[..., Any]
 
-    def as_anthropic_tool(self) -> dict:
-        """Render in the shape the Anthropic API expects."""
-        return {
-            "name": self.name,
-            "description": self.description,
-            "input_schema": self.input_schema,
-        }
 
-    def call(self, **kwargs: Any) -> str:
-        """Invoke and stringify the result for the tool_result block."""
-        result = self.func(**kwargs)
-        if isinstance(result, str):
-            return result
-        return json.dumps(result, indent=2, default=str)
+# ── Agent run result ───────────────────────────────────────────────────────
 
 
 @dataclass(slots=True)
 class AgentResult:
-    """Final state of a single agent turn."""
+    """What an agent run returns to whoever called it."""
 
     text: str
     stop_reason: str
-    tool_calls: list[tuple[str, dict, str]] = field(default_factory=list)
+    tool_calls: list[tuple[str, dict[str, Any], str]] = field(default_factory=list)
+
+
+# ── Base class ─────────────────────────────────────────────────────────────
 
 
 class Agent:
-    """Subclass to make a specialist agent."""
+    """Subclass to define a specialist agent."""
 
     # Concrete subclasses set these.
     name: ClassVar[str] = "agent"
     cfg: ClassVar[AgentConfig]
     system: ClassVar[str] = ""
     tools: ClassVar[list[Tool]] = []
-    # Max trips through the tool loop before bailing out.
-    max_iterations: ClassVar[int] = 10
+    # Cap on agent-loop iterations inside the SDK. 30 is generous for chains
+    # like "delegate to estimator → delegate to documents".
+    max_iterations: ClassVar[int] = 30
 
-    def run(self, prompt: str, history: list[MessageParam] | None = None) -> AgentResult:
-        """Run the agent until it stops calling tools or hits the cap."""
-        messages: list[MessageParam] = list(history or [])
-        messages.append({"role": "user", "content": prompt})
+    async def run(self, prompt: str) -> AgentResult:
+        """Run the agent on a single prompt. Async — wrap in asyncio.run for CLI."""
+        # Lazy import to avoid a circular dependency between agents.base and llm.
+        from nathan import llm
 
-        tool_schemas = [t.as_anthropic_tool() for t in self.tools] if self.tools else None
-        tools_by_name = {t.name: t for t in self.tools}
-        tool_calls_log: list[tuple[str, dict, str]] = []
-
-        for _ in range(self.max_iterations):
-            response = llm.call(
-                cfg=self.cfg,
-                system=self.system,
-                messages=messages,
-                tools=tool_schemas,
-            )
-
-            # Always echo the assistant turn back into history so tool_use IDs
-            # are preserved for the next tool_result message.
-            messages.append({"role": "assistant", "content": response.content})
-
-            if response.stop_reason != "tool_use":
-                return AgentResult(
-                    text=llm.extract_text(response),
-                    stop_reason=response.stop_reason or "end_turn",
-                    tool_calls=tool_calls_log,
-                )
-
-            # Execute every tool_use block in this turn and feed the results
-            # back in a single user message (the API requires one tool_result
-                # per tool_use, all in the same turn).
-            tool_results = []
-            for use in llm.extract_tool_calls(response):
-                tool = tools_by_name.get(use.name)
-                if tool is None:
-                    result = f"ERROR: no tool named {use.name!r} on this agent."
-                else:
-                    try:
-                        result = tool.call(**(use.input or {}))
-                    except Exception as e:  # noqa: BLE001 — surface to model
-                        result = f"ERROR: {type(e).__name__}: {e}"
-                tool_calls_log.append((use.name, dict(use.input or {}), result))
-                tool_results.append(
-                    {
-                        "type": "tool_result",
-                        "tool_use_id": use.id,
-                        "content": result,
-                    }
-                )
-            messages.append({"role": "user", "content": tool_results})
-
-        # Iteration cap — return whatever we have.
-        return AgentResult(
-            text=(
-                "[Agent stopped after hitting the tool-use iteration cap "
-                f"({self.max_iterations}). Last text: "
-                f"{llm.extract_text(response)}]"
-            ),
-            stop_reason="iteration_cap",
-            tool_calls=tool_calls_log,
+        result = await llm.run_one_shot(
+            cfg=self.cfg,
+            system=self.system,
+            prompt=prompt,
+            tools=self.tools,
+            max_turns=self.max_iterations,
         )
+        return AgentResult(
+            text=result.text,
+            stop_reason=result.stop_reason,
+            tool_calls=result.tool_calls,
+        )
+
+    def run_sync(self, prompt: str) -> AgentResult:
+        """Sync wrapper for the CLI / scripts. Spawns its own event loop."""
+        return asyncio.run(self.run(prompt))

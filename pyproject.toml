@@ -8,8 +8,8 @@ authors = [{ name = "Nathan" }]
 license = { text = "Proprietary" }
 
 dependencies = [
-    # Claude API
-    "anthropic>=0.92.0",
+    # Claude — talks to Claude Code (Max plan) via OAuth, no API key needed
+    "claude-agent-sdk>=0.2.0",
     # Env loading
     "python-dotenv>=1.0.0",
     # Pretty CLI

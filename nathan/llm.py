@@ -1,107 +1,187 @@
-"""Thin Anthropic client wrapper.
+"""Claude Agent SDK wrapper — auth via Claude Code OAuth (Max plan).
 
-The wrapper exists to centralise three things every agent does the same way:
+This module previously used the pay-per-token Anthropic API. It now talks to
+Claude via ``claude-agent-sdk``, which delegates auth to the locally-installed
+Claude Code binary. If Claude Code is logged into a Max account, Max quota is
+used; no API key, no pay-per-token billing.
 
-1. **Prompt caching** — every agent has a stable system prompt. We mark it
-   with ``cache_control: {type: "ephemeral"}`` so we only pay full input
-   price on the first call inside a 5-minute window.
-2. **Adaptive thinking** — Claude decides per-request when to think.
-3. **Streaming for large outputs** — non-streaming requests at high
-   ``max_tokens`` hit SDK HTTP timeouts, so we stream and collect the final
-   message.
+What the wrapper centralises:
 
-If you need behaviour the wrapper doesn't expose (e.g. raw event streams for
-a TUI later), drop down to ``client.messages.stream(...)`` directly.
+1. **Adaptive thinking** — Claude decides per-request when to think.
+2. **Per-agent model + effort** tiering, driven by ``AgentConfig``.
+3. **Tool adaptation** — converts our `Tool` dataclass into an SDK MCP tool
+   wrapped in an in-process server.
+4. **Permission handling** — sets ``bypassPermissions`` and a tight
+   ``allowed_tools`` allowlist so the model can only call OUR tools.
+5. **Setting isolation** — ``setting_sources=[]`` keeps the user's Claude
+   Code settings (skills, slash commands, etc.) from bleeding into Nathan's
+   Brain agents.
+
+If you need something the wrapper doesn't expose, drop down to
+``claude_agent_sdk.query(...)`` / ``ClaudeSDKClient`` directly.
 """
 
 from __future__ import annotations
 
-import anthropic
-from anthropic.types import MessageParam, TextBlock, ToolUseBlock
+import inspect
+import json
+from collections.abc import Awaitable
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
 
-from nathan.config import AgentConfig, require_api_key
+from claude_agent_sdk import (
+    AssistantMessage,
+    ClaudeAgentOptions,
+    ResultMessage,
+    SdkMcpTool,
+    SystemMessage,
+    TextBlock,
+    ThinkingConfigAdaptive,
+    ToolUseBlock,
+    create_sdk_mcp_server,
+    query,
+)
+from claude_agent_sdk import tool as sdk_tool
 
-# One client per process. Anthropic's SDK is thread-safe.
-_client: anthropic.Anthropic | None = None
+if TYPE_CHECKING:
+    from nathan.agents.base import Tool
+    from nathan.config import AgentConfig
 
 
-def client() -> anthropic.Anthropic:
-    """Lazily construct the shared Anthropic client."""
-    global _client
-    if _client is None:
-        # Will raise with a helpful message if the key is missing.
-        require_api_key()
-        _client = anthropic.Anthropic()
-    return _client
+# ── Tool adaptation ────────────────────────────────────────────────────────
 
 
-def _system_blocks(system: str) -> list[dict]:
-    """Wrap a system prompt string in a cacheable text block.
+def to_sdk_tool(t: Tool) -> SdkMcpTool:
+    """Convert a Nathan `Tool` (sync or async ``func``) into an SDK MCP tool.
 
-    Prompt caching is a prefix match — anything *after* this block (i.e. the
-    user-turn messages) is volatile and will not be cached. That's the design.
+    The SDK expects an async function taking a single dict arg and returning
+    ``{"content": [{"type": "text", "text": "..."}]}``. We wrap our existing
+    ``func`` and JSON-encode any non-string return value.
     """
-    return [
-        {
-            "type": "text",
-            "text": system,
-            "cache_control": {"type": "ephemeral"},
-        }
-    ]
+
+    async def impl(args: dict[str, Any]) -> dict[str, Any]:
+        try:
+            result: Any = t.func(**(args or {}))
+            if inspect.isawaitable(result):
+                result = await result  # type: ignore[assignment]
+        except Exception as e:  # noqa: BLE001 — surface to the model
+            return {
+                "content": [{"type": "text", "text": f"ERROR: {type(e).__name__}: {e}"}],
+                "isError": True,
+            }
+        text = (
+            result
+            if isinstance(result, str)
+            else json.dumps(result, indent=2, default=str)
+        )
+        return {"content": [{"type": "text", "text": text}]}
+
+    # Apply the @tool decorator programmatically.
+    return sdk_tool(t.name, t.description, t.input_schema)(impl)
 
 
-def _build_kwargs(
+# ── Options builder ────────────────────────────────────────────────────────
+
+
+def build_options(
     *,
     cfg: AgentConfig,
     system: str,
-    messages: list[MessageParam],
-    tools: list[dict] | None,
-) -> dict:
-    """Assemble the create() kwargs for a given agent."""
-    kwargs: dict = {
-        "model": cfg.model,
-        "max_tokens": cfg.max_tokens,
-        "system": _system_blocks(system),
-        "messages": messages,
-        "output_config": {"effort": cfg.effort},
-    }
-    if cfg.thinking:
-        # Adaptive thinking is the only on-mode on Opus 4.7 and the
-        # recommended mode on 4.6 family. Display defaults to "omitted" on
-        # 4.7 — we don't need the reasoning surfaced in v0.1.
-        kwargs["thinking"] = {"type": "adaptive"}
+    tools: list[Tool] | None = None,
+    max_turns: int = 30,
+) -> ClaudeAgentOptions:
+    """Construct `ClaudeAgentOptions` for a given agent + tool list."""
+    mcp_servers: dict[str, Any] = {}
+    allowed_tools: list[str] = []
     if tools:
-        kwargs["tools"] = tools
-    return kwargs
+        sdk_tools = [to_sdk_tool(t) for t in tools]
+        mcp_servers = {
+            "nathan": create_sdk_mcp_server("nathan", "1.0.0", sdk_tools),
+        }
+        allowed_tools = [f"mcp__nathan__{t.name}" for t in tools]
+
+    return ClaudeAgentOptions(
+        system_prompt=system,
+        model=cfg.model,
+        effort=cfg.effort,  # type: ignore[arg-type]  # Literal['low','medium','high','xhigh','max']
+        # ThinkingConfigAdaptive is a TypedDict — must construct with type='adaptive'
+        # so the SDK transport finds the required "type" key.
+        thinking=ThinkingConfigAdaptive(type="adaptive") if cfg.thinking else None,
+        max_turns=max_turns,
+        mcp_servers=mcp_servers,
+        allowed_tools=allowed_tools,
+        # We trust our own MCP tools; skip the user-approval prompt.
+        permission_mode="bypassPermissions",
+        # Don't load the user's Claude Code skills / slash commands / settings
+        # — Nathan's Brain agents should be reproducible and isolated.
+        setting_sources=[],
+    )
 
 
-def call(
+# ── Result type ────────────────────────────────────────────────────────────
+
+
+@dataclass(slots=True)
+class RunResult:
+    """Final state of one agent run (one-shot or one multi-turn turn)."""
+
+    text: str
+    stop_reason: str
+    tool_calls: list[tuple[str, dict[str, Any], str]]
+
+
+# ── Message-stream consumer (shared by one-shot & multi-turn paths) ────────
+
+
+def _accumulate(message: Any, text_parts: list[str], tool_calls: list[tuple[str, dict, str]]) -> str | None:
+    """Update accumulators from one streamed message; return stop_reason if final."""
+    if isinstance(message, AssistantMessage):
+        for block in message.content:
+            if isinstance(block, TextBlock):
+                text_parts.append(block.text)
+            elif isinstance(block, ToolUseBlock):
+                tool_calls.append((block.name, dict(block.input or {}), ""))
+        return None
+    if isinstance(message, ResultMessage):
+        return getattr(message, "subtype", None) or "end_turn"
+    # SystemMessage, UserMessage, StreamEvent, RateLimitEvent — ignored for v0.1
+    return None
+
+
+def _finalize(text_parts: list[str], stop_reason: str, tool_calls: list[tuple[str, dict, str]]) -> RunResult:
+    return RunResult(
+        text="\n".join(text_parts).strip(),
+        stop_reason=stop_reason,
+        tool_calls=tool_calls,
+    )
+
+
+# ── One-shot agent call ────────────────────────────────────────────────────
+
+
+async def run_one_shot(
     *,
     cfg: AgentConfig,
     system: str,
-    messages: list[MessageParam],
-    tools: list[dict] | None = None,
-) -> anthropic.types.Message:
-    """One-shot agent call. Streams under the hood for large outputs."""
-    kwargs = _build_kwargs(cfg=cfg, system=system, messages=messages, tools=tools)
+    prompt: str,
+    tools: list[Tool] | None = None,
+    max_turns: int = 30,
+) -> RunResult:
+    """Run an agent on a single prompt and return its final result.
 
-    # Stream if we're at risk of HTTP timeout on a non-streaming call
-    # (max_tokens > ~16K is the rough cliff per the SDK guidance).
-    if cfg.max_tokens > 16_000:
-        with client().messages.stream(**kwargs) as stream:
-            return stream.get_final_message()
-    return client().messages.create(**kwargs)
+    Use this for stateless specialist calls (Estimator, Equipment, …). For
+    multi-turn conversations (the orchestrator session), use
+    `nathan.orchestrator.Session` which holds a `ClaudeSDKClient` open.
+    """
+    options = build_options(cfg=cfg, system=system, tools=tools, max_turns=max_turns)
 
+    text_parts: list[str] = []
+    tool_calls: list[tuple[str, dict, str]] = []
+    stop_reason = "unknown"
 
-def extract_text(message: anthropic.types.Message) -> str:
-    """Pull the user-visible text from a response, skipping thinking blocks."""
-    parts: list[str] = []
-    for block in message.content:
-        if isinstance(block, TextBlock):
-            parts.append(block.text)
-    return "\n".join(parts).strip()
+    async for message in query(prompt=prompt, options=options):
+        sr = _accumulate(message, text_parts, tool_calls)
+        if sr is not None:
+            stop_reason = sr
 
-
-def extract_tool_calls(message: anthropic.types.Message) -> list[ToolUseBlock]:
-    """Extract any tool_use blocks from a response."""
-    return [b for b in message.content if isinstance(b, ToolUseBlock)]
+    return _finalize(text_parts, stop_reason, tool_calls)

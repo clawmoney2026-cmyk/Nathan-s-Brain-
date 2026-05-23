@@ -1,25 +1,21 @@
-"""Orchestrator — the top-level agent Nathan actually talks to.
+"""Orchestrator — the top-level agent Nathan talks to.
 
 The orchestrator does two things:
 
 1. **Answers directly** for conversational, ambiguous, or simple requests.
-   ("Hey, what should I quote for moving a small driveway?" → ask Estimator.
-   "Good morning" → answer directly. "What did we talk about yesterday?" →
-   answer directly, no specialist needed.)
+2. **Delegates to a specialist** via a `delegate_to_*` tool. The tool spins
+   up the specialist (a one-shot Claude Agent SDK call), runs it on the
+   sub-prompt, and returns the specialist's output to the orchestrator. The
+   orchestrator then relays / summarises it back to Nathan.
 
-2. **Routes to a specialist** by calling a `delegate_to_*` tool. The tool
-   spins up the specialist agent, runs it on the sub-prompt, and returns the
-   specialist's output to the orchestrator. The orchestrator then summarises
-   or relays it back to Nathan.
-
-This shape gives us a clean, debuggable trace: Nathan's input → orchestrator
-chooses a specialist → specialist runs (with its own tools) → orchestrator
-relays the result.
+`Session` keeps a `ClaudeSDKClient` open across user turns, so the
+orchestrator has multi-turn memory of the conversation. Specialists are
+stateless — each call is a fresh `query()`.
 """
 
 from __future__ import annotations
 
-from anthropic.types import MessageParam
+from claude_agent_sdk import ClaudeSDKClient
 
 from nathan import config, llm
 from nathan.agents.base import Agent, AgentResult, Tool
@@ -45,11 +41,15 @@ SPECIALISTS: dict[str, type[Agent]] = {
 
 
 def _make_delegation_tool(name: str, cls: type[Agent], description: str) -> Tool:
-    """Build a ``delegate_to_X`` tool that hands a sub-prompt to specialist ``cls``."""
+    """Build a `delegate_to_<name>` tool that runs specialist `cls` async."""
 
-    def delegate(prompt: str) -> str:
-        result = cls().run(prompt)
-        return result.text
+    async def delegate(prompt: str) -> str:
+        # Each delegation spawns a fresh specialist with its own SDK call.
+        # The orchestrator does NOT see the specialist's intermediate tool
+        # calls — only the final text response, which we return here as the
+        # tool result.
+        result = await cls().run(prompt)
+        return result.text or "(specialist returned no text)"
 
     return Tool(
         name=f"delegate_to_{name}",
@@ -62,8 +62,8 @@ def _make_delegation_tool(name: str, cls: type[Agent], description: str) -> Tool
                     "description": (
                         "Full self-contained instructions for the specialist. Include "
                         "all dimensions, soil types, equipment names, and customer "
-                        "context the specialist needs to do the job. The specialist "
-                        "cannot see prior conversation."
+                        "context the specialist needs. The specialist cannot see "
+                        "your conversation with Nathan."
                     ),
                 }
             },
@@ -178,36 +178,71 @@ class Orchestrator(Agent):
     cfg = config.ORCHESTRATOR
     system = ORCHESTRATOR_SYSTEM
     tools = DELEGATION_TOOLS
-    # Allow more iterations than the default — multi-specialist workflows
-    # (estimator → documents) cost ≥ 2 tool calls.
-    max_iterations: int = 8
+    # Generous — multi-specialist chains (estimator → documents) need room.
+    max_iterations: int = 15
 
 
-# ── Session helper ─────────────────────────────────────────────────────────
+# ── Session (multi-turn, holds a ClaudeSDKClient open) ─────────────────────
 
 
 class Session:
-    """Holds conversation history across turns.
+    """Multi-turn conversation with the orchestrator.
 
-    The orchestrator agent is stateless per call; the Session keeps the
-    user-orchestrator message log alive so Nathan can reference prior turns.
-    Specialists are stateless across calls — they get a fresh prompt each
-    delegation.
+    Each `chat(user_input)` issues one turn through a persistent
+    `ClaudeSDKClient`. The client keeps the conversation alive across calls
+    so the orchestrator remembers prior turns.
+
+    Async lifecycle:
+        session = Session()
+        result = await session.chat("hello")
+        result = await session.chat("follow up")
+        await session.close()
+
+    For one-shot use from the CLI, use `chat_sync()` / `close_sync()`.
     """
 
     def __init__(self) -> None:
-        self.orchestrator = Orchestrator()
-        self.history: list[MessageParam] = []
+        self._orch = Orchestrator()
+        self._client: ClaudeSDKClient | None = None
 
-    def chat(self, user_input: str) -> AgentResult:
-        result = self.orchestrator.run(user_input, history=self.history)
-        # Append the turn so the next call carries context. We re-append the
-        # user message + a synthetic assistant message containing only the
-        # final text, dropping intermediate tool calls — Nathan doesn't need
-        # the delegation noise in the conversation log.
-        self.history.append({"role": "user", "content": user_input})
-        self.history.append({"role": "assistant", "content": result.text or "(no text)"})
-        return result
+    async def _ensure_connected(self) -> None:
+        if self._client is not None:
+            return
+        options = llm.build_options(
+            cfg=self._orch.cfg,
+            system=self._orch.system,
+            tools=self._orch.tools,
+            max_turns=self._orch.max_iterations,
+        )
+        self._client = ClaudeSDKClient(options=options)
+        await self._client.connect()
 
-    def reset(self) -> None:
-        self.history.clear()
+    async def chat(self, user_input: str) -> AgentResult:
+        await self._ensure_connected()
+        assert self._client is not None  # narrowing for type checkers
+
+        await self._client.query(user_input)
+
+        text_parts: list[str] = []
+        tool_calls: list[tuple[str, dict, str]] = []
+        stop_reason = "unknown"
+
+        async for message in self._client.receive_response():
+            sr = llm._accumulate(message, text_parts, tool_calls)
+            if sr is not None:
+                stop_reason = sr
+
+        return AgentResult(
+            text="\n".join(text_parts).strip(),
+            stop_reason=stop_reason,
+            tool_calls=tool_calls,
+        )
+
+    async def reset(self) -> None:
+        """Close and forget the conversation — next chat() starts fresh."""
+        await self.close()
+
+    async def close(self) -> None:
+        if self._client is not None:
+            await self._client.disconnect()
+            self._client = None
