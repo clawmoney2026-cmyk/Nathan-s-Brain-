@@ -18,6 +18,7 @@ from __future__ import annotations
 from claude_agent_sdk import ClaudeSDKClient
 
 from nathan import config, llm
+from nathan.agents.annealer import Annealer
 from nathan.agents.base import Agent, AgentResult, Tool
 from nathan.agents.brainstorm import Brainstorm
 from nathan.agents.documents import Documents
@@ -37,6 +38,7 @@ SPECIALISTS: dict[str, type[Agent]] = {
     "documents": Documents,
     "math": Math,
     "brainstorm": Brainstorm,
+    "annealer": Annealer,
 }
 
 
@@ -120,6 +122,15 @@ DELEGATION_TOOLS: list[Tool] = [
         "Open-ended ideation: marketing, new service lines, pricing strategy, side "
         "projects, hiring. Use this when Nathan wants ideas, not a calculation.",
     ),
+    _make_delegation_tool(
+        "annealer",
+        Annealer,
+        "Meta-specialist: rewrites another specialist's system prompt to fix a "
+        "specific failure mode. Use this when Nathan says 'the estimator got X "
+        "wrong yesterday — fix it' or 'anneal the drawings agent'. The Annealer "
+        "produces a candidate prompt; the loop driver "
+        "(tests/evals/anneal/loop.py) tests it against all cases.",
+    ),
 ]
 
 
@@ -139,6 +150,7 @@ delegate to:
   • delegate_to_documents   — generate PDFs (proposals, estimates) or PPTX
   • delegate_to_math        — non-trivial math beyond simple arithmetic
   • delegate_to_brainstorm  — ideation: marketing, business, side projects
+  • delegate_to_annealer    — rewrite a specialist's prompt to fix a failure mode
 
 YOUR JOB:
   1. **Talk to Nathan like a person**, not a chatbot. Casual is fine. Direct

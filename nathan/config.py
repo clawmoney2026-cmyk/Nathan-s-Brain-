@@ -107,6 +107,24 @@ BRAINSTORM = AgentConfig(
     thinking=True,
 )
 
+# Meta-specialist: rewrites other specialists' system prompts. Needs the most
+# careful reasoning we have — a bad rewrite poisons every downstream eval run.
+ANNEALER = AgentConfig(
+    model=_env("NATHAN_ANNEALER_MODEL", OPUS),
+    effort=_env("NATHAN_ANNEALER_EFFORT", "xhigh"),
+    max_tokens=32_000,
+    thinking=True,
+)
+
+# Judge for semantic scoring in the anneal loop. Sonnet is fast and stable
+# enough for one-criterion-per-case verdicts; Opus would burn budget here.
+JUDGE = AgentConfig(
+    model=_env("NATHAN_JUDGE_MODEL", SONNET),
+    effort=_env("NATHAN_JUDGE_EFFORT", "medium"),
+    max_tokens=4_000,
+    thinking=False,
+)
+
 
 # ── Filesystem ──────────────────────────────────────────────────────────────
 
