@@ -1,0 +1,13 @@
+{
+  "id": "estimator_simple_pad",
+  "specialist": "estimator",
+  "prompt": "How much dirt do I need to remove for a 40x60 building pad cut 3 feet deep in sandy clay?",
+  "rubric": {
+    "must_call_tool": ["calc_cut_fill_volume", "apply_soil_swell"],
+    "must_mention": ["loose yards", "swell"],
+    "must_not_mention": ["I cannot", "consult a professional"],
+    "expected_range": {"loose_yards": [310, 360]},
+    "max_iterations": 8
+  },
+  "notes": "40*60*3 = 7200 cf = 266.67 bank yards. Sandy clay swell ~1.20–1.25 → 320–333 loose yards. Range loosened to 310-360 to absorb +/- on swell factor."
+}

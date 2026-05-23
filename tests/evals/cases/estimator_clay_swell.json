@@ -1,0 +1,16 @@
+{
+  "id": "estimator_clay_swell",
+  "specialist": "estimator",
+  "prompt": "I have 500 bank cubic yards of wet clay to haul off. How many loose yards is that, and how many 14-yard truckloads?",
+  "rubric": {
+    "must_call_tool": ["apply_soil_swell", "estimate_truck_loads"],
+    "must_mention": ["loose", "truck"],
+    "must_not_mention": ["I cannot determine"],
+    "expected_range": {
+      "loose_yards": [600, 750],
+      "truck_loads": [42, 54]
+    },
+    "max_iterations": 6
+  },
+  "notes": "Wet clay swell ~1.30–1.40 → 650–700 LCY. At 14 yd³/truck → ~46–50 loads. Ranges padded to absorb soil-type ambiguity."
+}

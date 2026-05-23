@@ -1,0 +1,11 @@
+{
+  "id": "groundwork_compaction",
+  "specialist": "groundwork",
+  "prompt": "What compaction percentage should I be hitting on a building pad subgrade in sandy clay, and how many passes with a 12-ton smooth drum roller does that typically take?",
+  "rubric": {
+    "must_mention": ["95", "pass"],
+    "must_not_mention": ["I cannot", "consult a professional"],
+    "max_iterations": 4
+  },
+  "notes": "Building pad subgrade in sandy clay is typically 95% standard Proctor (sometimes 98% modified). 4–6 passes is typical for a 12-ton smooth drum on cohesive soil at 8–12in lifts. Rubric kept loose — we're checking that the agent gives a real number, not a 'consult a pro' dodge."
+}

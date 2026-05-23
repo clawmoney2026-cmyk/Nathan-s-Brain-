@@ -1,0 +1,11 @@
+{
+  "id": "equipment_excavator_pick",
+  "specialist": "equipment",
+  "prompt": "What size excavator should I use to dig a 40x60 building pad 3 feet deep? I want it done in one day.",
+  "rubric": {
+    "must_mention": ["excavator", "hours"],
+    "must_not_mention": ["I cannot recommend"],
+    "max_iterations": 4
+  },
+  "notes": "Sanity check on equipment specialist — should name a reasonable excavator class (mid-size, ~20-30 ton typically) and back it with a productivity-based reason, not vibes."
+}
