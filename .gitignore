@@ -5,6 +5,10 @@
 *.pem
 *_secret*
 
+# ── Vendored third-party reference material ──
+# Skills/repos cloned in for citation only — re-fetch from upstream as needed.
+_external/
+
 # ── Python ──
 __pycache__/
 *.py[cod]

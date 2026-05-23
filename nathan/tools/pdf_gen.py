@@ -2,6 +2,11 @@
 
 Built on ReportLab. The agent passes a structured outline; we render a
 clean, professional-looking PDF into ``data/documents/``.
+
+Visual styling (palette, type scale, table look) comes from
+[nathan/knowledge/brand.py](../knowledge/brand.py) — the single source of
+truth for any customer-facing document. Don't hardcode colors or font
+sizes here; the email body and any future deliverable need to match.
 """
 
 from __future__ import annotations
@@ -11,6 +16,7 @@ from pathlib import Path
 
 from nathan.agents.base import Tool
 from nathan.config import DOCUMENTS_DIR, ensure_dirs
+from nathan.knowledge import brand
 
 
 def generate_pdf_document(
@@ -27,18 +33,15 @@ def generate_pdf_document(
         {"type": "bullets", "items": ["First", "Second", "Third"]}
         {"type": "table", "headers": [...], "rows": [[...], [...]]}
     """
-    from reportlab.lib import colors
     from reportlab.lib.pagesizes import LETTER
-    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
     from reportlab.lib.units import inch
     from reportlab.platypus import (
+        ListFlowable,
+        ListItem,
         Paragraph,
         SimpleDocTemplate,
         Spacer,
         Table,
-        TableStyle,
-        ListFlowable,
-        ListItem,
     )
 
     ensure_dirs()
@@ -48,37 +51,17 @@ def generate_pdf_document(
         filename = f"{safe_title or 'document'}_{ts}.pdf"
     out_path = (DOCUMENTS_DIR / filename).resolve()
 
-    styles = getSampleStyleSheet()
-    title_style = ParagraphStyle(
-        "TitleStyle",
-        parent=styles["Title"],
-        fontSize=22,
-        spaceAfter=6,
-    )
-    subtitle_style = ParagraphStyle(
-        "SubtitleStyle",
-        parent=styles["Normal"],
-        fontSize=11,
-        textColor=colors.HexColor("#555555"),
-        spaceAfter=18,
-    )
-    heading_style = ParagraphStyle(
-        "Heading",
-        parent=styles["Heading2"],
-        fontSize=14,
-        textColor=colors.HexColor("#1f3a5f"),
-        spaceBefore=12,
-        spaceAfter=8,
-    )
+    styles = brand.reportlab_styles()
+    table_style = brand.reportlab_table_style()
 
-    story: list = [Paragraph(title, title_style)]
+    story: list = [Paragraph(title, styles["title"])]
     if subtitle:
-        story.append(Paragraph(subtitle, subtitle_style))
+        story.append(Paragraph(subtitle, styles["subtitle"]))
     else:
         story.append(
             Paragraph(
                 f"Generated {datetime.now().strftime('%B %d, %Y')}",
-                subtitle_style,
+                styles["subtitle"],
             )
         )
 
@@ -86,20 +69,20 @@ def generate_pdf_document(
         kind = section.get("type", "paragraph")
 
         if kind == "heading":
-            story.append(Paragraph(section.get("text", ""), heading_style))
+            story.append(Paragraph(section.get("text", ""), styles["heading"]))
 
         elif kind == "paragraph":
-            story.append(Paragraph(section.get("text", ""), styles["BodyText"]))
-            story.append(Spacer(1, 6))
+            story.append(Paragraph(section.get("text", ""), styles["body"]))
+            story.append(Spacer(1, brand.SPACE_SM))
 
         elif kind == "bullets":
             items = section.get("items", [])
             flow = ListFlowable(
-                [ListItem(Paragraph(str(i), styles["BodyText"])) for i in items],
+                [ListItem(Paragraph(str(i), styles["body"])) for i in items],
                 bulletType="bullet",
             )
             story.append(flow)
-            story.append(Spacer(1, 6))
+            story.append(Spacer(1, brand.SPACE_SM))
 
         elif kind == "table":
             headers = section.get("headers", [])
@@ -107,22 +90,9 @@ def generate_pdf_document(
             data = [headers, *rows] if headers else rows
             if data:
                 tbl = Table(data, hAlign="LEFT")
-                tbl.setStyle(
-                    TableStyle(
-                        [
-                            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1f3a5f")),
-                            ("TEXTCOLOR", (0, 0), (-1, 0), colors.whitesmoke),
-                            ("ALIGN", (0, 0), (-1, -1), "LEFT"),
-                            ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
-                            ("FONTSIZE", (0, 0), (-1, -1), 10),
-                            ("BOTTOMPADDING", (0, 0), (-1, 0), 8),
-                            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#f3f4f7")]),
-                            ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#cccccc")),
-                        ]
-                    )
-                )
+                tbl.setStyle(table_style)
                 story.append(tbl)
-                story.append(Spacer(1, 8))
+                story.append(Spacer(1, brand.SPACE_MD))
 
     doc = SimpleDocTemplate(
         str(out_path),
