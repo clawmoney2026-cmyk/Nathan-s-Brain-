@@ -29,11 +29,15 @@ Every agent has access to **excavation-domain tools** (cut/fill calculators, soi
 # 2. Install dependencies
 uv sync                     # or: pip install -e .
 
-# 3. Set your Anthropic API key
-copy .env.example .env
-# edit .env and paste your key from https://console.anthropic.com/
+# 3. Install Claude Code and log in with your Max-plan account
+#    (no Anthropic API key needed — auth routes through Claude Code OAuth)
+npm install -g @anthropic-ai/claude-code
+claude login
 
-# 4. Talk to Nathan's Brain
+# 4. (Optional) copy .env.example to .env to override default model / effort
+copy .env.example .env
+
+# 5. Talk to Nathan's Brain
 nathan                      # interactive CLI
 nathan "How much dirt do I need to remove from a 40x60 pad cut 3 feet deep?"
 ```
@@ -45,9 +49,16 @@ See [ARCHITECTURE.md](./ARCHITECTURE.md) for the full picture: model tiering, pr
 ## Tech stack
 
 - **Python 3.11+** — best ecosystem for LLM agents, PDF/PPTX generation, scientific math
-- **Anthropic SDK** (Claude Opus 4.7 / Sonnet 4.6 / Haiku 4.5) — tiered per agent for cost/quality balance
-- **Adaptive thinking** + **prompt caching** baked in from day one
+- **`claude-agent-sdk`** over Claude Code OAuth — runs off Max-plan quota; no API key, no pay-per-token billing
+- **Claude Opus 4.7 / Sonnet 4.6 / Haiku 4.5** — tiered per agent for cost/quality balance
+- **Adaptive thinking** + **prompt caching** handled by the SDK
 - **ReportLab** for PDFs, **python-pptx** for PowerPoint, **NumPy/SymPy** for math
+
+## Development
+
+- **Evals**: `python -m tests.evals.run` runs the rubric-based scorecard against every specialist. Cases live under [tests/evals/cases/](./tests/evals/cases/). See the `eval-agent` skill for the workflow.
+- **Self-anneal**: `python -m tests.evals.anneal.loop <specialist>` rewrites a specialist's system prompt to fix failing cases without regressing the rest. Candidates are written to `tests/evals/anneal/runs/`; Nathan paste-deploys winners manually.
+- **Brand**: customer-facing visual style (PDFs, emails) is sourced from [nathan/knowledge/brand.py](./nathan/knowledge/brand.py). Don't hardcode colors anywhere else.
 
 ## License
 

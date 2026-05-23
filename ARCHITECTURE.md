@@ -62,13 +62,13 @@ Every agent uses `thinking={"type": "adaptive"}` — Claude decides per-request 
 
 ## Prompt caching
 
-Each specialist agent has a large, **stable** system prompt encoding its domain knowledge (excavation rules of thumb, equipment specs, ASTM soil classes, etc.). These prompts are flagged with `cache_control: {type: "ephemeral"}` so the first request pays the cache-write premium and every subsequent request in the same 5-minute window pays ~10% of input price for that prefix.
+Each specialist agent has a large, **stable** system prompt encoding its domain knowledge (excavation rules of thumb, equipment specs, ASTM soil classes, etc.). We route through `claude-agent-sdk` over Claude Code OAuth, so cache headers are managed by the SDK — there is no manual `cache_control` in our code. What we control is **prefix stability**: every specialist's `SYSTEM_PROMPT` is a module-level string literal with zero per-request interpolation, and every `Tool(...)` is constructed at module top-level. The audited result is a byte-stable prefix across calls, which is the precondition for any caching to fire.
 
 The orchestrator's system prompt is *frozen* — no timestamps, user IDs, or other per-request data interpolated into it. Volatile context (date, current project) is injected as a user-turn `<system-reminder>` block instead, preserving the cache.
 
 ## The tool layer
 
-Tools are plain Python functions exposed to the agents through the Anthropic SDK's tool-use mechanism. Initial set:
+Tools are plain Python functions wrapped as MCP tools by `nathan.llm.to_sdk_tool` and hosted by an in-process MCP server (`create_sdk_mcp_server`). The SDK reports them to the model as `mcp__nathan__<name>`. Initial set:
 
 | Tool | What it does |
 |---|---|
@@ -98,26 +98,38 @@ Tools live in [`nathan/tools/`](./nathan/tools/). Adding a new tool means: write
 
 ```
 nathan/
-├── config.py            Env loading + per-agent model/effort config
-├── llm.py               Anthropic client wrapper (caching, streaming, error handling)
-├── orchestrator.py      Top-level router agent
+├── config.py            Per-agent model/effort/thinking config; data dir paths
+├── llm.py               claude-agent-sdk wrapper: options builder, tool adapter,
+│                          one-shot + multi-turn runners
+├── orchestrator.py      Top-level router agent + delegate_to_<specialist> tools
 ├── cli.py               Interactive REPL entry point
 ├── agents/
-│   ├── base.py          Base agent class (shared system-prompt rendering, tool calling loop)
+│   ├── base.py          Base Agent class — delegates run() to llm.run_one_shot
 │   ├── estimator.py
 │   ├── equipment.py
 │   ├── groundwork.py
 │   ├── drawings.py
 │   ├── documents.py
 │   ├── math_agent.py
-│   └── brainstorm.py
+│   ├── brainstorm.py
+│   └── annealer.py      Meta-specialist: rewrites other specialists' prompts
 ├── tools/
 │   ├── excavation_calc.py
 │   ├── equipment_db.py
 │   ├── unit_convert.py
 │   ├── math_solver.py
 │   ├── pdf_gen.py
-│   └── pptx_gen.py
+│   ├── pptx_gen.py
+│   └── email_render.py  Brand-aware cover-email HTML for proposals
 └── knowledge/
-    └── excavation.py    Soil swell factors, equipment productivity tables, etc.
+    ├── excavation.py    Soil swell factors, equipment productivity tables, etc.
+    └── brand.py         Single source of truth for customer-facing visual style
+
+tests/evals/
+├── run.py               Rubric-based scorecard runner
+├── cases/               One JSON per case (prompt + rubric)
+└── anneal/
+    ├── loop.py          Self-anneal driver (generate -> test -> score -> iterate)
+    ├── judge.py         LLM-as-judge for semantic scoring
+    └── runs/            Per-iteration artifacts; winner.system.md lands here
 ```
